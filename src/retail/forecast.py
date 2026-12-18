@@ -3,6 +3,7 @@ import argparse
 import csv
 import json
 import math
+from calendar import monthrange
 from datetime import datetime
 from pathlib import Path
 from statistics import mean
@@ -10,6 +11,7 @@ from statistics import mean
 
 def monthly_totals(rows, date_column, sales_column, date_format):
     totals = {}
+    observed_days = {}
     for row in rows:
         date = datetime.strptime(str(row[date_column]).strip(), date_format)
         month = date.year * 12 + date.month - 1
@@ -17,12 +19,24 @@ def monthly_totals(rows, date_column, sales_column, date_format):
         if not math.isfinite(sales):
             raise ValueError("Sales must be finite")
         totals[month] = totals.get(month, 0) + sales
+        observed_days.setdefault(month, set()).add(date.day)
     months = sorted(totals)
     if len(months) < 7:
         raise ValueError("Provide at least seven complete months")
     if months != list(range(months[0], months[-1] + 1)):
         raise ValueError("Input contains missing months. Resolve gaps before forecasting.")
+    incomplete = [
+        month_label(month) for month in months
+        if len(observed_days[month]) != monthrange(month // 12, month % 12 + 1)[1]
+    ]
+    if incomplete:
+        raise ValueError(f"Missing daily observations in: {', '.join(incomplete)}")
     return months, [totals[month] for month in months]
+
+
+def month_label(month):
+    year, index = divmod(month, 12)
+    return f"{year:04}-{index + 1:02}"
 
 
 def exponential_smoothing(values, alpha):
@@ -30,6 +44,12 @@ def exponential_smoothing(values, alpha):
     for value in values[1:]:
         level += alpha * (value - level)
     return [level] * 3
+
+
+def seasonal_growth(history):
+    previous_year = sum(history[-24:-12])
+    growth = sum(history[-12:]) / previous_year if previous_year > 0 else 1.0
+    return [value * growth for value in history[-12:-9]]
 
 
 def evaluate(values):
@@ -40,15 +60,25 @@ def evaluate(values):
         )
     if len(values) >= 18:
         models["seasonal_naive"] = lambda history: history[-12:-9]
+    if len(values) >= 30:
+        models["seasonal_growth"] = seasonal_growth
 
-    first_origin = 12 if "seasonal_naive" in models else 4
+    first_origin = 4
+    if "seasonal_growth" in models:
+        first_origin = 24
+    elif "seasonal_naive" in models:
+        first_origin = 12
     origins = list(range(len(values) - 3, first_origin - 1, -3))[:7][::-1]
     tuning_origins, final_origin = origins[:-1], origins[-1]
     if not tuning_origins:
-        return "ses_0.5", None, score(models["ses_0.5"], values, origins), models["ses_0.5"](values)
-    tuning = {name: score(model, values, tuning_origins) for name, model in models.items()}
-    winner = min(tuning, key=lambda name: tuning[name]["mae"])
-    return winner, tuning, score(models[winner], values, [final_origin]), models[winner](values)
+        winner = "ses_0.5"
+        tuning = None
+    else:
+        tuning = {name: score(model, values, tuning_origins) for name, model in models.items()}
+        winner = min(tuning, key=lambda name: tuning[name]["mae"])
+    holdout = {name: score(model, values, [final_origin]) for name, model in models.items()}
+    fitted = models[winner]
+    return winner, tuning, holdout, fitted(values[:final_origin]), fitted(values)
 
 
 def score(model, values, origins):
@@ -91,14 +121,18 @@ def main():
     months, values = monthly_totals(
         read_rows(args.input, args.sheet), args.date, args.sales, args.date_format
     )
-    model, validation, holdout, forecast = evaluate(values)
+    model, validation, holdout, holdout_forecast, forecast = evaluate(values)
     args.output.mkdir(parents=True, exist_ok=True)
     with (args.output / "forecast.csv").open("w", newline="") as target:
         writer = csv.writer(target, lineterminator="\n")
         writer.writerow(["Month", "Forecast"])
         for month, prediction in enumerate(forecast, months[-1] + 1):
-            year, index = divmod(month, 12)
-            writer.writerow([f"{year:04}-{index + 1:02}", round(prediction, 2)])
+            writer.writerow([month_label(month), round(prediction, 2)])
+    with (args.output / "holdout.csv").open("w", newline="") as target:
+        writer = csv.writer(target, lineterminator="\n")
+        writer.writerow(["Month", "Actual", "Forecast"])
+        for month, actual, prediction in zip(months[-3:], values[-3:], holdout_forecast):
+            writer.writerow([month_label(month), actual, round(prediction, 2)])
     metrics = {"model": model, "validation": validation, "holdout": holdout}
     (args.output / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n")
 

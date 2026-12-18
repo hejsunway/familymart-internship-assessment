@@ -6,36 +6,58 @@ from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-LABEL = re.compile(r"\b(?:deposit(?:\s+amount)?|jumlah\s+deposit|amaun\s+deposit)\b", re.I)
+TRANSACTION = re.compile(
+    r"\b(?:record|rekod urusan)\s*[^\w\n]{1,5}\s*(deposit|transfer|withdrawal|pindahan|pengeluaran)\b",
+    re.I,
+)
+DEPOSIT_FIELD = re.compile(r"^(?:deposit(?:\s+amount)?|(?:jumlah|amaun)\s+deposit)\b", re.I)
+AMOUNT_HEADER = re.compile(r"^(?:amount|jumlah|amaun)(?:\W+(?:date|tarikh|time|masa)\b|\W*$)", re.I)
 CURRENCY = r"(?:RM|MYR)"
 NUMBER = r"(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2}"
-HEADER = re.compile(r"\b(?:amount|jumlah|amaun)\b", re.I)
-CURRENCY_AMOUNT = re.compile(rf"{CURRENCY}\s*({NUMBER})(?![\w.,])", re.I)
-AMOUNT = re.compile(rf"(?<![\w.,-])(?:{CURRENCY}\s*)?({NUMBER})(?![\w.,])", re.I)
+TABLE_AMOUNT = re.compile(rf"^{CURRENCY}\s*({NUMBER})(?=\s|$)", re.I)
+FIELD_AMOUNT = re.compile(rf"(?:{CURRENCY}\s*)?({NUMBER})", re.I)
+
+
+class DepositOCRFailure(ValueError):
+    pass
+
+
+class ConflictingAmounts(DepositOCRFailure):
+    pass
+
+
+class NonDepositReceipt(DepositOCRFailure):
+    pass
 
 
 def find_amount(text):
     lines = [line.strip() for line in text.splitlines() if line.strip()]
+    transactions = {
+        index: match[1].casefold()
+        for index, line in enumerate(lines) if (match := TRANSACTION.search(line))
+    }
+    kinds = set(transactions.values())
+    if any(kind != "deposit" for kind in kinds):
+        raise NonDepositReceipt("Transaction type is not a deposit")
+
     amounts = set()
     for index, line in enumerate(lines):
-        label = LABEL.search(line)
-        if not label:
+        following = lines[index + 1] if index + 1 < len(lines) else ""
+        field = DEPOSIT_FIELD.match(line)
+        if field:
+            tail = line[field.end():].strip(" :")
+            match = FIELD_AMOUNT.fullmatch(tail or following)
+        elif AMOUNT_HEADER.match(line) and any(0 < index - row <= 5 for row in transactions):
+            match = TABLE_AMOUNT.match(following)
+        else:
             continue
-        tail = line[label.end():].lstrip(" :")
-        hits = AMOUNT.findall(tail)
-        if not hits and index + 1 < len(lines) and tail in ("", "RM", "MYR"):
-            match = AMOUNT.fullmatch(lines[index + 1])
-            hits = [match[1]] if match else []
-        amounts.update(Decimal(hit.replace(",", "")) for hit in hits)
-    if not amounts and any(LABEL.search(line) for line in lines):
-        for index, line in enumerate(lines):
-            if HEADER.search(line) and not LABEL.search(line):
-                current = CURRENCY_AMOUNT.findall(line)
-                following = lines[index + 1] if index + 1 < len(lines) else ""
-                hits = current or CURRENCY_AMOUNT.findall(following)
-                amounts.update(Decimal(hit.replace(",", "")) for hit in hits)
-    if len(amounts) != 1:
-        raise ValueError(f"Expected one unambiguous deposit amount, found {len(amounts)}")
+        if match:
+            amounts.add(Decimal(match[1].replace(",", "")))
+
+    if len(amounts) > 1:
+        raise ConflictingAmounts("Receipt has conflicting deposit amounts")
+    if not amounts:
+        raise DepositOCRFailure("Deposit amount field was not found")
     return amounts.pop()
 
 
@@ -58,9 +80,10 @@ def extract(path, language):
             try:
                 cleaned = re.sub(r"(?<=\d)[.,]\s*(?=\d{2}\b(?![.,]\d))", ".", text)
                 results.add(find_amount(cleaned))
-            except ValueError as error:
-                if "found 0" not in str(error):
-                    raise
+            except (ConflictingAmounts, NonDepositReceipt):
+                raise
+            except DepositOCRFailure:
+                continue
     if len(results) != 1:
         raise ValueError("Deposit amount could not be confirmed from OCR")
     return results.pop()

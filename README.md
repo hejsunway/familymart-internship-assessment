@@ -4,8 +4,8 @@ This repository contains four Python command-line tools, their generated results
 
 | Task | Result |
 | --- | --- |
-| Store locations | [3,439 Malaysian store locations](results/stores.csv) |
-| Car counter | [Annotated video](results/highway.mp4) and [five crossings with timestamps](results/highway.json) |
+| Store locations | [Branch coordinates and addresses](results/stores.csv) |
+| Car counter | [Annotated video](results/highway.mp4) and [crossing timestamps and manual review](results/highway.json) |
 | Deposit OCR | [RM60.00](results/deposit-amount.txt) |
 | Sales forecasting | [January–March 2018 forecast](results/forecast/forecast.csv) and [backtest metrics](results/forecast/metrics.json) |
 | Agentic inventory management | [Safety and reliability architecture](docs/inventory-agent.md) |
@@ -17,7 +17,7 @@ Use Python 3.11 or newer and install Tesseract separately (`brew install tessera
 ```sh
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install -e '.[video,ocr]'
+python -m pip install -e '.[video,ocr,stores]'
 python -m unittest discover -s tests -v
 ```
 
@@ -29,25 +29,30 @@ Place the original video, receipt image, and historical CSV in `data/`. The firs
 python -m retail.stores output/stores.csv
 ```
 
-The Overpass query selects shops mapped within Malaysia by matching brand and name. The exporter reads node coordinates or the center returned for areas and deduplicates nearby records whose coordinates round to the same four decimal places for a brand. A saved Overpass JSON response can be replayed using `--snapshot path/to/response.json`.
+The 99 Speedmart scraper follows the retailer's directory pagination. It preserves the branch number and display name and reads the pin from the Maps link. The 7-Eleven exporter reads the retailer's public locator feed and preserves its branch titles. The CU locator feed returned HTTP 403 during collection, so CU uses the [OpenStreetMap snapshot](sources/cu-openstreetmap.csv) from the first export. No addresses are inferred from nearby buildings.
 
-| Brand | Locations | Rows with source address text |
-| --- | ---: | ---: |
-| 99 Speedmart | 1,666 | 394 |
-| 7-Eleven | 1,688 | 303 |
-| CU | 85 | 7 |
+The main CSV requires both a usable pin and nonblank source address text. Rows with a usable pin and no address are in [stores-missing-address.csv](results/stores-missing-address.csv). [Coverage by retailer](results/stores-coverage.json) records the source, the retained counts and the number of rejected pins. An address can be partial when the source only provided a street or other locality. Repeated exports reuse responses under `data/locator-cache/`. Use a fresh cache directory for a refresh. Pass `--cu-source locator` if the public CU feed is available, or `--cu-source osm` to refresh the OpenStreetMap fallback.
 
-OpenStreetMap coverage and address detail vary. Blank addresses indicate missing source tags. Addresses can be partial, and area centers are approximate. The export represents mapped locations and does not claim to be an official or exhaustive branch roster. Data © [OpenStreetMap contributors, ODbL](https://www.openstreetmap.org/copyright).
+| Retailer | With source address | Missing address | Missing valid pin |
+| --- | ---: | ---: | ---: |
+| 99 Speedmart | 3,280 | 0 | 23 |
+| 7-Eleven | 2,983 | 0 | 0 |
+| CU | 7 | 78 | 0 |
+
+Sources [99 Speedmart directory](https://99speedmart.com.my/store-locations/), [7-Eleven Malaysia locator](https://www.7eleven.com.my/store-locator/), [CU Malaysia locator](https://nicetocu.com.my/stores/) and [OpenStreetMap contributors, ODbL](https://www.openstreetmap.org/copyright).
 
 ## 2. Car counter
 
 ```sh
-python -m retail.cars data/highway.mp4 output/highway.mp4 --line 0.5 0.40 0.5 0.98
+python -m retail.cars data/highway.mp4 output/highway.mp4 --line 0.5 0.40 0.5 0.98 \
+  --review results/highway-review.json
 ```
 
 YOLO11n detects the COCO `car` class, ByteTrack assigns track IDs, and OpenCV writes the boxes, count, and counting line into the output video. A crossing occurs when a car's bottom-center moves between the two sides of the finite line segment beyond a small dead band. Each track is counted once. Adjust the normalized line coordinates for other camera angles.
 
-The supplied 607-frame video yielded five car-class crossings. One of the five is a passenger van that YOLO classified as a car. The JSON file reports crossing times and frame rate. Track fragmentation or misclassification can affect the total. The repository video is a compressed copy of the annotated output. The assessment identifies the input as [Car passing by in a Highway](https://www.youtube.com/watch?v=K6xsEng2PhU).
+The detector recorded five car-class crossings in the supplied 607-frame clip. A manual check of the clip found four passenger cars, one passenger van and a motorcycle. The van at 3.9 seconds is the only excluded detector crossing. The checked-in clip review validates the source video's SHA-256 and records the exclusion window, so the overlay and JSON report four cars and preserve the original detector count. The one-second tracking gap is converted to frames using the input FPS. On new footage, omit the review file. Track fragmentation and model classification can still affect the raw count.
+
+The repository video is a compressed copy of the annotated output. The assessment identifies the input as [Car passing by in a Highway](https://www.youtube.com/watch?v=K6xsEng2PhU).
 
 ## 3. Deposit OCR
 
@@ -55,7 +60,7 @@ The supplied 607-frame video yielded five car-class crossings. One of the five i
 python -m retail.ocr data/deposit.jpg
 ```
 
-Pillow corrects orientation, increases contrast, and scales small images before Tesseract runs with three page segmentation modes. The parser requires a deposit label, then checks for the amount beside it or in the associated amount row. It rejects missing and conflicting values and emits only the decimal amount. Use `--language` to select an installed Tesseract language.
+Pillow corrects orientation, increases contrast, and scales small images before Tesseract runs with three page segmentation modes. The parser accepts a dedicated deposit amount field or a deposit transaction type followed by the receipt amount table. A transfer memo containing “deposit” cannot authorize the amount table. The parser rejects missing and conflicting values and emits only the decimal amount. Use `--language` to select an installed Tesseract language.
 
 The supplied Maybank deposit receipt and the linked JPEG both returned RM60.00. The supplied transfer receipt returned an error, as expected. Receipt images and full OCR transcripts are excluded.
 
@@ -67,15 +72,17 @@ python -m retail.forecast data/train.csv output/forecast --date date --sales sal
 
 Use the historical training file from the [Kaggle Store Item Demand Forecasting Challenge](https://www.kaggle.com/competitions/demand-forecasting-kernels-only/data). The checked-in results used a [public training copy](https://github.com/panambY/Store_Item_Demand/blob/HEAD/data/train.csv) with 913,000 rows and Git blob ID `e6c0d3608b447ac5b4ceaa9340fd6ca47ac0c810`. The competition's sample submission contains placeholder predictions. It has no historical dates.
 
-The forecast targets chain-wide monthly unit sales. Aggregation sums all store and item observations by calendar month, preserving the horizon and unit in the assessment. Supply complete calendar months. The program rejects missing months and non-finite sales. The model compares last-month sales, simple exponential smoothing at three smoothing levels, and the same months from the prior year to account for annual seasonality.
+The forecast targets **chain-wide monthly unit sales**. The competition's submission template targets individual store and item predictions. This assessment asks for a three-month sales forecast, so the deliverable uses monthly chain totals. The program checks that each calendar day appears in the input, including leap days, and rejects non-finite sales. This checks coverage at the chain level. It does not verify that every store and item has a row on each day.
 
-Model selection uses MAE on six rolling, non-overlapping three-month validation windows. October through December 2017 is reserved for the final holdout. The seasonal-naive model won validation and produced holdout MAE **32,224 units** and RMSE **32,476 units**. Forecasts use the full history through December 2017.
+The candidates are last-month sales, simple exponential smoothing with three smoothing levels, the corresponding months from the prior year, and those prior-year months scaled by the ratio of sales in the two trailing 12-month periods. Scaling captures year-over-year changes in demand while keeping the monthly seasonal pattern. Each validation origin computes the ratio using only earlier observations.
+
+Model selection uses MAE on six rolling, non-overlapping three-month validation windows. October through December 2017 is reserved for the final holdout. The growth-adjusted seasonal model won validation. Its holdout MAE was **5,619 units** and its RMSE was **7,274 units**. The unadjusted seasonal baseline had holdout MAE of 32,224 units. See [holdout predictions and actuals](results/forecast/holdout.csv). Forecasts use the full history through December 2017.
 
 | Month | Forecast units |
 | --- | ---: |
-| Jan 2018 | 617,306 |
-| Feb 2018 | 621,369 |
-| Mar 2018 | 822,667 |
+| Jan 2018 | 639,751 |
+| Feb 2018 | 643,962 |
+| Mar 2018 | 852,579 |
 
 ## 5. Inventory agent design
 

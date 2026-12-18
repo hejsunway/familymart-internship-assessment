@@ -1,27 +1,36 @@
 {
-  "total_car_count": 5,
+  "total_car_count": 4,
+  "detector_crossing_count": 5,
   "frames": 607,
   "fps": 30.0,
   "crossings": [
     {
       "track_id": 1,
-      "second": 0.8
+      "second": 0.8,
+      "counted": true
     },
     {
       "track_id": 18,
-      "second": 3.9
+      "second": 3.9,
+      "counted": false,
+      "reason": "passenger van"
     },
     {
       "track_id": 19,
-      "second": 5.3
+      "second": 5.3,
+      "counted": true
     },
     {
       "track_id": 24,
-      "second": 7.333
+      "second": 7.333,
+      "counted": true
     },
     {
       "track_id": 28,
-      "second": 15.4
+      "second": 15.4,
+      "counted": true
     }
-  ]
+  ],
+  "manual_reference_count": 4,
+  "absolute_count_error": 0
 }
