@@ -1,0 +1,27 @@
+{
+  "total_car_count": 5,
+  "frames": 607,
+  "fps": 30.0,
+  "crossings": [
+    {
+      "track_id": 1,
+      "second": 0.8
+    },
+    {
+      "track_id": 18,
+      "second": 3.9
+    },
+    {
+      "track_id": 19,
+      "second": 5.3
+    },
+    {
+      "track_id": 24,
+      "second": 7.333
+    },
+    {
+      "track_id": 28,
+      "second": 15.4
+    }
+  ]
+}

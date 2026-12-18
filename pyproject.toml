@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "familymart-assessment"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+video = ["ultralytics>=8.3,<9", "lap>=0.5.12,<1"]
+ocr = ["Pillow>=10,<13"]
+excel = ["openpyxl>=3.1,<4"]
